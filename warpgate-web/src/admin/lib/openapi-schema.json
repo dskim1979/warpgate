@@ -6319,14 +6319,40 @@
         "oneOf": [
           {
             "$ref": "#/components/schemas/RdpTargetAuth_RdpTargetPasswordAuth"
+          },
+          {
+            "$ref": "#/components/schemas/RdpTargetAuth_RdpTargetKerberosAuth"
           }
         ],
         "discriminator": {
           "propertyName": "kind",
           "mapping": {
-            "Password": "#/components/schemas/RdpTargetAuth_RdpTargetPasswordAuth"
+            "Password": "#/components/schemas/RdpTargetAuth_RdpTargetPasswordAuth",
+            "Kerberos": "#/components/schemas/RdpTargetAuth_RdpTargetKerberosAuth"
           }
         }
+      },
+      "RdpTargetAuth_RdpTargetKerberosAuth": {
+        "allOf": [
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "Kerberos"
+                ],
+                "example": "Kerberos"
+              }
+            }
+          },
+          {
+            "$ref": "#/components/schemas/RdpTargetKerberosAuth"
+          }
+        ]
       },
       "RdpTargetAuth_RdpTargetPasswordAuth": {
         "allOf": [
@@ -6356,6 +6382,35 @@
           "remotefx",
           "lossless"
         ]
+      },
+      "RdpTargetKerberosAuth": {
+        "type": "object",
+        "title": "RdpTargetKerberosAuth",
+        "description": "MOAVI: certificate-based PKINIT credential for a Kerberos-NLA RDP target (option E1).",
+        "required": [
+          "certificate_pem",
+          "private_key",
+          "kdc_url",
+          "pin"
+        ],
+        "properties": {
+          "certificate_pem": {
+            "type": "string",
+            "description": "PEM X.509 certificate for the user. Its SAN UPN drives the logon identity."
+          },
+          "private_key": {
+            "type": "string",
+            "description": "PEM RSA-2048 private key (PKCS#1 \"RSA PRIVATE KEY\") matching the certificate."
+          },
+          "kdc_url": {
+            "type": "string",
+            "description": "KDC URL, e.g. \"tcp://dc1.moavi.lan:88\" (or an https KKDCP proxy URL)."
+          },
+          "pin": {
+            "type": "string",
+            "description": "PIN for the in-process emulated smart card. Any stable value; defaults to \"0000\"."
+          }
+        }
       },
       "RdpTargetPasswordAuth": {
         "type": "object",

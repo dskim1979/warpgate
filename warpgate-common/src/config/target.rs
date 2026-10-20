@@ -377,11 +377,31 @@ pub enum RdpTlsSecurity {
 pub enum RdpTargetAuth {
     #[serde(rename = "password")]
     Password(RdpTargetPasswordAuth),
+    // MOAVI: certificate-based PKINIT (Kerberos NLA, option E1). The target logs the
+    // user on from a Kerberos ticket that sspi obtains via PKINIT using this cert+key;
+    // no password is ever sent. Phase 1 carries a static (test) credential here; a later
+    // phase injects a short-lived per-session credential issued by the engine.
+    #[serde(rename = "kerberos")]
+    Kerberos(RdpTargetKerberosAuth),
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq, Object)]
 pub struct RdpTargetPasswordAuth {
     pub password: StoredSecret,
+}
+
+/// MOAVI: certificate-based PKINIT credential for a Kerberos-NLA RDP target (option E1).
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq, Object)]
+pub struct RdpTargetKerberosAuth {
+    /// PEM X.509 certificate for the user. Its SAN UPN drives the logon identity.
+    pub certificate_pem: String,
+    /// PEM RSA-2048 private key (PKCS#1 "RSA PRIVATE KEY") matching the certificate.
+    pub private_key: StoredSecret,
+    /// KDC URL, e.g. "tcp://dc1.moavi.lan:88" (or an https KKDCP proxy URL).
+    pub kdc_url: String,
+    /// PIN for the in-process emulated smart card. Any stable value; defaults to "0000".
+    #[serde(default)]
+    pub pin: String,
 }
 
 impl Default for RdpTargetAuth {

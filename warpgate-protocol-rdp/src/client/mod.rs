@@ -17,7 +17,8 @@ use ironrdp::cliprdr::backend::ClipboardMessage;
 use ironrdp::connector::connection_activation::{
     ConnectionActivationFactory, ConnectionActivationState,
 };
-use ironrdp::connector::{self, ConnectionResult, Credentials};
+use ironrdp::connector::credssp::KerberosConfig;
+use ironrdp::connector::{self, ConnectionResult, Credentials, SmartCardIdentity};
 use ironrdp::core::WriteBuf;
 use ironrdp::displaycontrol::client::DisplayControlClient;
 use ironrdp::displaycontrol::pdu::MonitorLayoutEntry;
@@ -109,15 +110,67 @@ pub async fn run(
         .await
         .ok();
 
-    let RdpTargetAuth::Password(auth) = &options.auth;
     // The viewer-supplied size may be odd or out of range; keep the initial desktop within
     // the same bounds the Display Control resize path enforces.
     let (width, height) =
         MonitorLayoutEntry::adjust_display_size(u32::from(width), u32::from(height));
-    let password = auth.password.reveal()?;
+
+    // MOAVI: build the target credential from the configured auth method.
+    //   Password -> NTLM CredSSP (upstream behaviour).
+    //   Kerberos -> cert-based PKINIT; sspi obtains a TGT + TERMSRV ticket from the
+    //               cert+key and CredSSP delegates it, so the target auto-logs-on with
+    //               no password (option E1).
+    let (credentials, kerberos_config, deliver_credentials) = match &options.auth {
+        RdpTargetAuth::Password(auth) => {
+            let password = auth.password.reveal()?;
+            (
+                Credentials::UsernamePassword {
+                    username: options.username.clone(),
+                    password: password.expose_secret().to_owned(),
+                },
+                None,
+                !options.interactive_logon,
+            )
+        }
+        RdpTargetAuth::Kerberos(auth) => {
+            // ironrdp wants raw DER: a PEM "CERTIFICATE" body is DER X.509, and a PEM
+            // "RSA PRIVATE KEY" body is PKCS#1 DER (what `openssl genrsa` produces).
+            let cert_der = pem::parse(auth.certificate_pem.as_bytes())
+                .context("parse Kerberos certificate PEM")?
+                .into_contents();
+            let key = auth.private_key.reveal()?;
+            let key_der = pem::parse(key.expose_secret().as_bytes())
+                .context("parse Kerberos private key PEM")?
+                .into_contents();
+            let pin = if auth.pin.is_empty() {
+                "0000".to_owned()
+            } else {
+                auth.pin.clone()
+            };
+            let identity = SmartCardIdentity {
+                certificate: cert_der,
+                reader_name: "Warpgate Virtual Reader".to_owned(),
+                container_name: String::new(),
+                csp_name: String::new(),
+                private_key: key_der,
+            };
+            let kconfig = KerberosConfig::new(Some(auth.kdc_url.clone()), client_name.clone())
+                .map_err(|e| anyhow::anyhow!("invalid KDC config: {e}"))?;
+            (
+                Credentials::SmartCard {
+                    pin,
+                    config: Some(identity),
+                },
+                Some(kconfig),
+                true, // always deliver the Kerberos credential for auto-logon
+            )
+        }
+    };
+
     let config = build_config(
         &options,
-        password.expose_secret(),
+        credentials,
+        deliver_credentials,
         width as u16,
         height as u16,
         client_name,
@@ -136,6 +189,7 @@ pub async fn run(
             options.verify_tls,
             options.tls_security,
             clipboard.backend(),
+            kerberos_config,
         ),
     )
     .await
@@ -654,7 +708,8 @@ fn encode_resized_keyframe(
 
 fn build_config(
     options: &TargetRdpOptions,
-    password: &str,
+    credentials: Credentials,
+    deliver_credentials: bool,
     width: u16,
     height: u16,
     client_name: String,
@@ -664,10 +719,7 @@ fn build_config(
         RdpTargetCompression::Lossless => &["remotefx:off"],
     };
     connector::Config {
-        credentials: Credentials::UsernamePassword {
-            username: options.username.clone(),
-            password: password.to_owned(),
-        },
+        credentials,
         domain: options.domain.clone(),
         enable_tls: true,
         enable_credssp: true,
@@ -705,8 +757,8 @@ fn build_config(
         // interactive-logon target flips both switches: no autologon flag, and CredSSP
         // delegates no credentials — NLA still authenticates the connection, but the
         // server has nothing to log the session on with and shows its sign-in screen.
-        autologon: !options.interactive_logon,
-        credssp_credentialless: options.interactive_logon,
+        autologon: deliver_credentials,
+        credssp_credentialless: !deliver_credentials,
         enable_audio_playback: false,
         performance_flags: PerformanceFlags::default(),
         license_cache: None,
@@ -726,6 +778,7 @@ async fn connect(
     verify_tls: bool,
     tls_security: warpgate_common::RdpTlsSecurity,
     clipboard: TextClipboard<ClientClipboardSink>,
+    kerberos_config: Option<KerberosConfig>,
 ) -> Result<(ConnectionResult, Framed)> {
     let tcp_stream = tokio::time::timeout(
         CONNECT_TIMEOUT,
@@ -773,7 +826,7 @@ async fn connect(
         &mut network_client,
         server_name.into(),
         server_public_key,
-        None,
+        kerberos_config,
     )
     .await
     .context("connect_finalize")?;
