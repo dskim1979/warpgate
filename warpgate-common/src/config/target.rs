@@ -391,6 +391,8 @@ pub struct RdpTargetPasswordAuth {
 }
 
 /// MOAVI: certificate-based PKINIT credential for a Kerberos-NLA RDP target (option E1).
+/// The target host must be its DNS name, not an IP: sspi falls back to NTLM for an IP
+/// target name, and NTLM cannot use a smart-card credential.
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq, Object)]
 pub struct RdpTargetKerberosAuth {
     /// PEM X.509 certificate for the user. Its SAN UPN drives the logon identity.
@@ -399,7 +401,7 @@ pub struct RdpTargetKerberosAuth {
     pub private_key: StoredSecret,
     /// KDC URL, e.g. "tcp://dc1.moavi.lan:88" (or an https KKDCP proxy URL).
     pub kdc_url: String,
-    /// PIN for the in-process emulated smart card. Any stable value; defaults to "0000".
+    /// PIN for the in-process emulated smart card. Any stable 6-8 byte value; defaults to "000000".
     #[serde(default)]
     pub pin: String,
 }

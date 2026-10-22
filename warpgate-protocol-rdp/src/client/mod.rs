@@ -142,8 +142,9 @@ pub async fn run(
             let key_der = pem::parse(key.expose_secret().as_bytes())
                 .context("parse Kerberos private key PEM")?
                 .into_contents();
+            // The emulated card (winscard) only accepts a 6-8 byte PIN (NIST SP 800-73-4).
             let pin = if auth.pin.is_empty() {
-                "0000".to_owned()
+                "000000".to_owned()
             } else {
                 auth.pin.clone()
             };

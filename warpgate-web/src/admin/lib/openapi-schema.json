@@ -6386,7 +6386,7 @@
       "RdpTargetKerberosAuth": {
         "type": "object",
         "title": "RdpTargetKerberosAuth",
-        "description": "MOAVI: certificate-based PKINIT credential for a Kerberos-NLA RDP target (option E1).",
+        "description": "MOAVI: certificate-based PKINIT credential for a Kerberos-NLA RDP target (option E1).\nThe target host must be its DNS name, not an IP: sspi falls back to NTLM for an IP\ntarget name, and NTLM cannot use a smart-card credential.",
         "required": [
           "certificate_pem",
           "private_key",
@@ -6408,7 +6408,7 @@
           },
           "pin": {
             "type": "string",
-            "description": "PIN for the in-process emulated smart card. Any stable value; defaults to \"0000\"."
+            "description": "PIN for the in-process emulated smart card. Any stable 6-8 byte value; defaults to \"000000\"."
           }
         }
       },
