@@ -1,7 +1,11 @@
 <script lang="ts">
     import { t } from 'common/i18n'
-    import { faClipboard, faCompress, faExpand } from '@fortawesome/free-solid-svg-icons'
     import { Button } from '@sveltestrap/sveltestrap'
+    import DesktopTopBar, {
+        type KeyCombo,
+        type LiveStats,
+        type ScaleMode,
+    } from './DesktopTopBar.svelte'
     import ConnectingNotice from 'common/ConnectingNotice.svelte'
     import {
         applyDesktopFrame,
@@ -11,14 +15,13 @@
         type PreparedFrame,
         type Rect,
     } from 'common/desktopCanvas'
-    import { DesktopClipboard } from 'common/desktopClipboard'
+    import { DesktopClipboard, type SyntheticKey } from 'common/desktopClipboard'
     import { codeToScancode } from 'common/desktopInput'
     import { stringifyError } from 'common/errors'
     import InfoBox from 'common/InfoBox.svelte'
     import { handleReauthError } from 'common/reauth'
     import { debounceTime, distinctUntilChanged, Subject } from 'rxjs'
     import { onDestroy, onMount } from 'svelte'
-    import Fa from 'svelte-fa'
     import { loadTheme } from 'theme'
     import { api, ResponseError, type WebDesktopSessionInfo } from './lib/api'
     import { sessionTabTitle } from './lib/targetTitle'
@@ -52,6 +55,9 @@
 
     // svelte-ignore state_referenced_locally
     let sessionId = $state(params.sessionId)
+    // MOAVI: kept for 다시 연결 once the session itself is gone
+    // svelte-ignore state_referenced_locally
+    const startTargetId = params.targetId
 
     let canvas: HTMLCanvasElement | undefined = $state()
     let canvasArea: HTMLDivElement | undefined = $state()
@@ -107,11 +113,9 @@
         (key, down) => send({ type: 'key_event', ...key, down }),
     )
 
-    // MOAVI: paste box. Ctrl+V needs the browser's `paste` event and the target's
-    // clipboard channel; the box also works when either is unavailable.
+    // MOAVI: clipboard popover in the top bar. Ctrl+V needs the browser's `paste`
+    // event and the target's clipboard channel; the popover also works without either.
     const MAX_TYPED_CHARS = 20_000
-    let pasteOpen = $state(false)
-    let pasteText = $state('')
     let remoteCopied: string | null = $state(null)
     let pasteNotice: string | null = $state(null)
     // MOAVI: the pool's clipboard policy for this target (also enforced server-side)
@@ -125,8 +129,10 @@
         }
     })
 
+    // Keys and pastes aimed at the top bar (its menus, the clipboard textarea) stay
+    // in the page instead of going to the desktop.
     function insidePastePanel(e: Event): boolean {
-        return e.target instanceof Element && !!e.target.closest('.paste-panel')
+        return e.target instanceof Element && !!e.target.closest('.wd-bar')
     }
 
     function noticeFor(message: string) {
@@ -138,7 +144,7 @@
         }, 3000)
     }
 
-    function pasteToRemote() {
+    function pasteToRemote(pasteText: string) {
         if (!clipboardIn || !pasteText || ws?.state !== ConnectionState.Connected) {
             return
         }
@@ -149,7 +155,7 @@
 
     // Types the text as Unicode key input (X11 Unicode keysyms), so it arrives even
     // when the target's clipboard redirection is turned off.
-    function typeToRemote() {
+    function typeToRemote(pasteText: string) {
         if (!clipboardIn || !pasteText || ws?.state !== ConnectionState.Connected) {
             return
         }
@@ -229,6 +235,7 @@
         if (!ws) {
             return
         }
+        rxBytes += typeof data === 'string' ? data.length : data.byteLength
         if (typeof data !== 'string') {
             const frame = decodeBinaryFrame(data)
             if (frame) {
@@ -362,6 +369,138 @@
             void rootElement?.requestFullscreen()
         }
     }
+
+    // MOAVI: 키 보내기 - combos the local OS or browser would otherwise swallow.
+    function key(code: string, keysym: number): SyntheticKey {
+        const sc = codeToScancode(code)
+        return { keysym, scancode: sc?.code ?? 0, extended: sc?.extended ?? false }
+    }
+    const CTRL = key('ControlLeft', 0xffe3)
+    const ALT = key('AltLeft', 0xffe9)
+    const COMBOS: Record<KeyCombo, SyntheticKey[]> = {
+        'ctrl-alt-del': [CTRL, ALT, key('Delete', 0xffff)],
+        win: [key('MetaLeft', 0xffeb)],
+        'alt-tab': [ALT, key('Tab', 0xff09)],
+        'ctrl-esc': [CTRL, key('Escape', 0xff1b)],
+        'print-screen': [key('PrintScreen', 0xff61)],
+    }
+    function sendCombo(combo: KeyCombo) {
+        if (ws?.state !== ConnectionState.Connected) {
+            return
+        }
+        const keys = COMBOS[combo]
+        for (const k of keys) {
+            send({ type: 'key_event', ...k, down: true })
+        }
+        for (const k of [...keys].reverse()) {
+            send({ type: 'key_event', ...k, down: false })
+        }
+    }
+
+    // MOAVI: live info for the top bar, measured in this page only: the desktop's
+    // resolution and the data rate actually received from the gateway.
+    let rxBytes = 0
+    let stats: LiveStats | null = $state(null)
+    let statsAt = performance.now()
+    const statsTimer = setInterval(() => {
+        const now = performance.now()
+        const seconds = (now - statsAt) / 1000
+        statsAt = now
+        const bits = rxBytes * 8
+        rxBytes = 0
+        stats = {
+            width: canvas?.width ?? 0,
+            height: canvas?.height ?? 0,
+            bitsPerSecond: seconds > 0 ? bits / seconds : 0,
+        }
+    }, 1000)
+
+    // MOAVI: 화면 - fit the desktop into the window, or show it pixel for pixel.
+    const SCALE_KEY = 'moavi-desktop-scale'
+    function loadScale(): ScaleMode {
+        try {
+            return localStorage.getItem(SCALE_KEY) === 'actual' ? 'actual' : 'fit'
+        } catch {
+            return 'fit'
+        }
+    }
+    let scale: ScaleMode = $state(loadScale())
+    function setScale(mode: ScaleMode) {
+        scale = mode
+        try {
+            localStorage.setItem(SCALE_KEY, mode)
+        } catch {
+            // per-viewer convenience only
+        }
+    }
+
+    // MOAVI: 다시 연결 - reattach to the session; if it is gone, open a new one for
+    // the same desktop (only when this page started it).
+    let reconnecting = $state(false)
+    async function reconnect() {
+        if (reconnecting) {
+            return
+        }
+        reconnecting = true
+        ws?.close()
+        ws = undefined
+        connectionError = null
+        sessionNotFound = false
+        try {
+            try {
+                if (!sessionId) {
+                    throw new Error('no session')
+                }
+                sessionInfo = await api.getWebDesktopSession({ sessionId })
+            } catch (e) {
+                if (!startTargetId) {
+                    throw e
+                }
+                await startSession(startTargetId)
+                sessionInfo = await api.getWebDesktopSession({ sessionId: sessionId! })
+            }
+            startStream()
+        } catch (e) {
+            if (await handleReauthError(e)) {
+                return
+            }
+            connectionError = await stringifyError(e)
+            if (e instanceof ResponseError && e.response.status === 404) {
+                sessionNotFound = true
+            }
+        } finally {
+            reconnecting = false
+        }
+    }
+
+    // MOAVI: in full screen the bar slides away and comes back when the pointer
+    // touches the top edge (or while a menu is open).
+    let barMenuOpen = $state(false)
+    let barPeek = $state(false)
+    let barHover = false
+    let peekTimer: ReturnType<typeof setTimeout> | null = null
+    function peekBar(ms: number) {
+        barPeek = true
+        if (peekTimer) {
+            clearTimeout(peekTimer)
+        }
+        peekTimer = setTimeout(() => {
+            if (!barHover) {
+                barPeek = false
+            }
+        }, ms)
+    }
+    function onRootPointerMove(e: MouseEvent) {
+        if (isFullscreen && e.clientY <= 4) {
+            peekBar(1500)
+        }
+    }
+    $effect(() => {
+        if (isFullscreen) {
+            peekBar(2500)
+        }
+    })
+    const barHidden = $derived(isFullscreen && !barPeek && !barMenuOpen)
 
     // RFB button mask: bit0=left, bit1=middle, bit2=right
     function rfbButtons(e: MouseEvent): number {
@@ -593,6 +732,10 @@
         ws?.close()
         resizeObserver?.disconnect()
         resizeSubscription.unsubscribe()
+        clearInterval(statsTimer)
+        if (peekTimer) {
+            clearTimeout(peekTimer)
+        }
         if (rafHandle !== null) {
             cancelAnimationFrame(rafHandle)
         }
@@ -613,98 +756,53 @@
     onfullscreenchange={() => (isFullscreen = !!document.fullscreenElement)}
 />
 
-<div class="desktop-web-client d-flex flex-column" bind:this={rootElement}>
-    <div class="toolbar d-flex align-items-center gap-2 p-2">
-        <span class="me-auto text-muted small"
-            >{sessionInfo?.targetName ?? ''}</span
-        >
-        {#if !sessionNotFound && !connectionError}
-            <span class="text-muted small me-3">
-                {t(ws?.state ?? ConnectionState.Connecting)}
-                {#if ws?.state === ConnectionState.Connecting && ws.attempt > 0}
-                    &nbsp;{t('(attempt {attempt})', { attempt: ws.attempt })}
-                {/if}
-            </span>
-        {/if}
-        {#if clipboardIn || clipboardOut}
-        <button
-            type="button"
-            class="btn btn-sm d-flex align-items-center gap-1"
-            class:btn-primary={pasteOpen}
-            class:btn-secondary={!pasteOpen}
-            title={t('Paste text into the desktop')}
-            onclick={() => (pasteOpen = !pasteOpen)}
-        >
-            <Fa icon={faClipboard} fw />{t('Paste')}
-        </button>
-        {/if}
-        <button
-            type="button"
-            class="btn btn-link"
-            title={isFullscreen ? t('Exit fullscreen') : t('Fullscreen')}
-            onclick={toggleFullscreen}
-        >
-            <Fa icon={isFullscreen ? faCompress : faExpand} fw />
-        </button>
-        <Button color="danger" size="sm" onclick={disconnect}>
-            {t('Disconnect')}
-        </Button>
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div
+    class="desktop-web-client d-flex flex-column"
+    class:fs={isFullscreen}
+    bind:this={rootElement}
+    onmousemove={onRootPointerMove}
+>
+    <div
+        class="bar-wrap"
+        class:hidden={barHidden}
+        onmouseenter={() => {
+            barHover = true
+        }}
+        onmouseleave={() => {
+            barHover = false
+            if (isFullscreen) {
+                peekBar(800)
+            }
+        }}
+    >
+        <DesktopTopBar
+            name={sessionInfo?.targetName ?? ''}
+            kind={sessionInfo?.targetKind ?? null}
+            connState={sessionNotFound || connectionError
+                ? ConnectionState.Disconnected
+                : (ws?.state ?? ConnectionState.Connecting)}
+            attempt={ws?.attempt ?? 0}
+            {stats}
+            {clipboardIn}
+            {clipboardOut}
+            {remoteCopied}
+            notice={pasteNotice}
+            fullscreen={isFullscreen}
+            {scale}
+            canReconnect={!reconnecting && !opening && !!(sessionId || startTargetId)}
+            onCombo={sendCombo}
+            onPaste={pasteToRemote}
+            onType={typeToRemote}
+            onCopyRemote={copyRemoteToLocal}
+            onScale={setScale}
+            onFullscreen={toggleFullscreen}
+            onReconnect={reconnect}
+            onDisconnect={disconnect}
+            onDone={() => canvas?.focus()}
+            bind:menuOpen={barMenuOpen}
+        />
     </div>
-
-    {#if pasteOpen && (clipboardIn || clipboardOut)}
-        <div class="paste-panel mx-3 mb-2 p-2">
-            {#if !clipboardIn}
-                <div class="small text-muted">{t('Pasting into this desktop is turned off.')}</div>
-            {:else}
-            <textarea
-                class="form-control form-control-sm mb-2"
-                rows="4"
-                placeholder={t('Paste text here (Ctrl+V), then choose how to send it.')}
-                bind:value={pasteText}
-            ></textarea>
-            <div class="d-flex flex-wrap align-items-center gap-2">
-                <button
-                    type="button"
-                    class="btn btn-sm btn-primary"
-                    disabled={!pasteText || ws?.state !== ConnectionState.Connected}
-                    onclick={pasteToRemote}
-                    title={t('Uses the desktop clipboard, then presses Ctrl+V.')}
-                >{t('Paste into desktop')}</button>
-                <button
-                    type="button"
-                    class="btn btn-sm btn-secondary"
-                    disabled={!pasteText || ws?.state !== ConnectionState.Connected}
-                    onclick={typeToRemote}
-                    title={t('Types the text key by key. Works when the clipboard is blocked.')}
-                >{t('Type it')}</button>
-                <button
-                    type="button"
-                    class="btn btn-sm btn-link"
-                    onclick={() => (pasteText = '')}
-                >{t('Clear')}</button>
-                {#if pasteNotice}
-                    <span class="small text-success">{pasteNotice}</span>
-                {/if}
-            </div>
-            {/if}
-            {#if clipboardOut && remoteCopied !== null}
-                <div class="mt-2 small text-muted">{t('Copied in the desktop:')}</div>
-                <div class="d-flex gap-2 align-items-start">
-                    <textarea
-                        class="form-control form-control-sm"
-                        rows="2"
-                        readonly
-                        value={remoteCopied}
-                    ></textarea>
-                    <button
-                        type="button"
-                        class="btn btn-sm btn-secondary text-nowrap"
-                        onclick={copyRemoteToLocal}
-                    >{t('Copy to this PC')}</button>
-                </div>
-            {/if}
-        </div>
-    {/if}
 
     {#if opening}
         <ConnectingNotice />
@@ -747,7 +845,8 @@
 
     <div
         bind:this={canvasArea}
-        class="canvas-area flex-grow-1 d-flex align-items-center justify-content-center"
+        class="canvas-area flex-grow-1"
+        class:actual={scale === 'actual'}
     >
         <canvas
             bind:this={canvas}
@@ -770,31 +869,42 @@
 
     .desktop-web-client {
         height: 100vh;
-        background: black;
+        background: #0b0d0f;
+        position: relative;
     }
 
-    .toolbar {
+    .bar-wrap {
         flex-shrink: 0;
-        margin: 10px;
-        background: black;
-        border-radius: 10px;
+        transition: transform 0.18s ease;
+    }
+
+    // Full screen: the bar floats over the desktop so the desktop keeps the whole
+    // screen, and slides away until the pointer reaches the top edge.
+    .fs .bar-wrap {
+        position: absolute;
+        top: 0;
+        left: 0;
+        right: 0;
+        z-index: 30;
+        box-shadow: 0 2px 12px rgba(0, 0, 0, 0.45);
+        &.hidden {
+            transform: translateY(-100%);
+        }
     }
 
     .canvas-area {
         overflow: auto;
-    }
-
-    .paste-panel {
-        flex-shrink: 0;
-        background: #1b1d22;
-        border-radius: 10px;
-        color: #d6d9e0;
+        display: flex;
+        min-height: 0;
     }
 
     canvas {
         image-rendering: pixelated;
         max-width: 100%;
         max-height: 100%;
+        // Centred when smaller than the area, scrollable from the top-left when larger.
+        margin: auto;
+        flex-shrink: 0;
         outline: none;
 
         // Hidden until the first frame is painted, so the desktop eases in instead of
@@ -805,5 +915,10 @@
         &.painted {
             opacity: 1;
         }
+    }
+
+    .canvas-area.actual canvas {
+        max-width: none;
+        max-height: none;
     }
 </style>

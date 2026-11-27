@@ -90,6 +90,12 @@ Warpgate 0.29.2(Apache-2.0)를 MOAVI Desk의 "보안 게이트웨이"로 쓰기 
     S3는 `<session>/<name>/` 아래 객체 합계). 녹화가 끝날 때 각 파일 writer가 다시 재서 저장(마지막 것이 전체 크기),
     진행 중이면 null. 예전 행처럼 끝났는데 값이 없으면 `GET /recordings/{id}`·`GET /sessions/{id}/recordings`에서
     처음 읽을 때 재서 저장. DB 마이그레이션 `m00089_moavi_recording_size_bytes`(nullable BIGINT).
+13. **웹 데스크톱 상단 바**(moavi12): 브라우저 RDP/VNC 화면의 툴바와 늘 보이던 붙여넣기 상자를 32px 짜리 어두운 바 하나로
+    (`warpgate-web/src/gateway/DesktopTopBar.svelte`). 왼쪽: 연결 상태 점·문구, 데스크톱 이름, 종류, 해상도와 실제로 받은
+    데이터 양(이 페이지에서 잰 값만). 오른쪽: 키 보내기(Ctrl+Alt+Del, Win, Alt+Tab, Ctrl+Esc, Print Screen), 클립보드
+    팝오버(PC→데스크톱 보내기·직접 입력, 데스크톱→PC 복사; 풀 클립보드 정책으로 막힌 방향은 꺼진 채 안내), 화면(창에 맞춤 /
+    원래 크기 1:1 / 전체 화면), 다시 연결·전체 화면·연결 끊기. 전체 화면에서는 바가 숨고 위쪽 가장자리에 마우스를 대면 나옴.
+    프로토콜·티켓·클립보드 정책 집행·녹화·CSP는 그대로.
 
 ## 새 Warpgate 버전으로 다시 빌드하기
 
