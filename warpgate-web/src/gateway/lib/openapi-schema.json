@@ -2894,7 +2894,9 @@
         "required": [
           "target_name",
           "target_kind",
-          "clipboard"
+          "clipboard",
+          "drive",
+          "printer"
         ],
         "properties": {
           "target_name": {
@@ -2905,6 +2907,13 @@
           },
           "clipboard": {
             "$ref": "#/components/schemas/WebClipboardMode"
+          },
+          "drive": {
+            "$ref": "#/components/schemas/WebClipboardMode"
+          },
+          "printer": {
+            "type": "boolean",
+            "description": "MOAVI: the target prints to the viewer as PDF"
           }
         }
       },

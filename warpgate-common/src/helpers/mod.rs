@@ -10,6 +10,7 @@ pub mod password_policy;
 pub mod proxy_protocol;
 pub mod rng;
 pub mod serde_base64;
+pub mod serde_base64_option;
 pub mod serde_base64_secret;
 pub mod username;
 pub mod websocket;

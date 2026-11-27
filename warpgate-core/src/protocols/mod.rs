@@ -13,6 +13,7 @@ mod terminal_screen;
 
 pub use desktop::{
     DESKTOP_INPUT_CHANNEL_CAPACITY, DesktopClientHandles, DesktopEvent, DesktopInput, DesktopRect,
+    DriveEntry, DriveError, DriveOp, DriveReply,
     DesktopState, LogonState, MAX_CLIPBOARD_BYTES, Scancode, truncate_clipboard_contents,
     truncate_clipboard_contents_in_place,
 };

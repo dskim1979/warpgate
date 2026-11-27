@@ -8,6 +8,7 @@ mod input;
 mod logon;
 mod tls;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -31,7 +32,11 @@ use ironrdp::pdu::rdp::client_info::{PerformanceFlags, TimezoneInfo};
 use ironrdp::pdu::rdp::headers::ShareDataPdu;
 use ironrdp::pdu::rdp::refresh_rectangle::RefreshRectanglePdu;
 use ironrdp::session::image::DecodedImage;
+use ironrdp::rdpdr::Rdpdr;
+use ironrdp::rdpdr::pdu::RdpdrPdu;
+use ironrdp::rdpsnd::client::{NoopRdpsndBackend, Rdpsnd};
 use ironrdp::session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput};
+use ironrdp::svc::{SvcMessage, SvcProcessorMessages};
 use ironrdp_tokio::reqwest::ReqwestNetworkClient;
 use ironrdp_tokio::{FramedWrite as _, TokioFramed};
 use tokio::net::TcpStream;
@@ -42,6 +47,11 @@ use warpgate_core::{DesktopEvent, DesktopInput, DesktopRect, DesktopState};
 
 pub(crate) use self::logon::LogonWatcher;
 use crate::clipboard::{Clipboard, ClipboardSink, TextClipboard};
+use crate::drive::{
+    COMPUTER_NAME, DRIVE_DEVICE_ID, DriveFs, PRINTER_DEVICE_ID, RdpdrOut, WebRdpdrBackend,
+    drive_name,
+};
+use crate::printer::{PRINTER_NAME, PrintJobs};
 
 /// Deadline for the TCP connect to the target.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -181,6 +191,34 @@ pub async fn run(
     let clipboard = Clipboard::deferred(ClientClipboardSink(clipboard_tx));
     let clipboard_mode = options.web_clipboard;
 
+    // MOAVI: device redirection for web viewers - the shared folder and/or the PDF printer
+    let (rdpdr, devices) = if options.web_drive != WebClipboardMode::Off || options.web_printer {
+        let (tx, rx) = unbounded_channel();
+        let tx_done = tx.clone();
+        let mut rdpdr = Rdpdr::new(Box::new(WebRdpdrBackend::new(tx)), COMPUTER_NAME.to_owned());
+        if options.web_drive != WebClipboardMode::Off {
+            rdpdr = rdpdr.with_drives(None);
+        }
+        if options.web_printer {
+            rdpdr = rdpdr.with_printer(PRINTER_DEVICE_ID, PRINTER_NAME.to_owned());
+        }
+        let done_tx = tx_done.clone();
+        (
+            Some(rdpdr),
+            Some(Devices {
+                fs: DriveFs::new(options.web_drive, event_tx.clone()),
+                rdpdr_rx: rx,
+                done_tx,
+                printer: PrintJobs::default(),
+                logged_on: false,
+                pending_share: None,
+                shared: None,
+            }),
+        )
+    } else {
+        (None, None)
+    };
+
     let (connection_result, framed) = tokio::time::timeout(
         HANDSHAKE_TIMEOUT,
         connect(
@@ -191,6 +229,7 @@ pub async fn run(
             options.tls_security,
             clipboard.backend(),
             kerberos_config,
+            rdpdr,
         ),
     )
     .await
@@ -222,8 +261,204 @@ pub async fn run(
         clipboard_rx,
         &logon,
         clipboard_mode,
+        devices,
     )
     .await
+}
+
+/// MOAVI: the RDPDR side of a session: the shared folder, the printer, their queues.
+struct Devices {
+    fs: Arc<DriveFs>,
+    rdpdr_rx: UnboundedReceiver<RdpdrOut>,
+    /// Where the tasks handling drive IRPs send their completions ([`RdpdrOut::Done`]).
+    done_tx: UnboundedSender<RdpdrOut>,
+    printer: PrintJobs,
+    logged_on: bool,
+    /// A share asked for before the target logged the user on.
+    pending_share: Option<String>,
+    /// The drive the target was told about (awaiting or after its answer).
+    shared: Option<String>,
+}
+
+/// Waits on an optional queue: forever when there is none.
+async fn recv_devices<T>(rx: Option<&mut UnboundedReceiver<T>>) -> Option<T> {
+    match rx {
+        Some(rx) => rx.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn send_rdpdr(
+    framed: &mut Framed,
+    active_stage: &mut ActiveStage,
+    messages: Vec<SvcMessage>,
+) -> Result<()> {
+    if messages.is_empty() {
+        return Ok(());
+    }
+    let frame = active_stage
+        .process_svc_processor_messages(SvcProcessorMessages::<Rdpdr>::new(messages))
+        .context("framing RDPDR messages")?;
+    framed
+        .write_all(&frame)
+        .await
+        .context("sending RDPDR messages")
+}
+
+/// Tell the target about the shared folder `name` (replacing an earlier one).
+async fn announce_drive(
+    framed: &mut Framed,
+    active_stage: &mut ActiveStage,
+    devices: &mut Devices,
+    name: String,
+) -> Result<()> {
+    let Some(rdpdr) = active_stage.get_svc_processor_mut::<Rdpdr>() else {
+        return Ok(());
+    };
+    let mut messages = Vec::new();
+    if devices.shared.is_some()
+        && let Some(remove) = rdpdr.remove_device(DRIVE_DEVICE_ID)
+    {
+        messages.push(SvcMessage::from(RdpdrPdu::ClientDeviceListRemove(remove)));
+    }
+    let announce = rdpdr.add_drive(DRIVE_DEVICE_ID, name.clone());
+    messages.push(SvcMessage::from(RdpdrPdu::ClientDeviceListAnnounce(announce)));
+    devices.fs.reset(&name).await;
+    info!(drive = %name, mode = ?devices.fs.mode(), "Drive: shared by the viewer");
+    devices.shared = Some(name);
+    send_rdpdr(framed, active_stage, messages).await
+}
+
+async fn drive_state(event_tx: &Sender<DesktopEvent>, shared: Option<String>, error: Option<&str>) {
+    event_tx
+        .send(DesktopEvent::DriveState {
+            shared,
+            error: error.map(str::to_owned),
+        })
+        .await
+        .ok();
+}
+
+/// A viewer's drive input: share, unshare or an answer.
+async fn handle_drive_input(
+    input: DesktopInput,
+    framed: &mut Framed,
+    active_stage: &mut ActiveStage,
+    devices: Option<&mut Devices>,
+    event_tx: &Sender<DesktopEvent>,
+) -> Result<()> {
+    let Some(devices) = devices else {
+        if matches!(input, DesktopInput::DriveShare { .. }) {
+            drive_state(event_tx, None, Some("policy")).await;
+        }
+        return Ok(());
+    };
+    match input {
+        DesktopInput::DriveShare { name } => {
+            if devices.fs.mode() == WebClipboardMode::Off {
+                drive_state(event_tx, None, Some("policy")).await;
+                return Ok(());
+            }
+            let name = drive_name(&name);
+            if devices.logged_on {
+                announce_drive(framed, active_stage, devices, name).await?;
+            } else {
+                devices.pending_share = Some(name);
+            }
+        }
+        DesktopInput::DriveUnshare => {
+            devices.pending_share = None;
+            if devices.shared.take().is_some() {
+                devices.fs.reset("").await;
+                info!("Drive: share ended by the viewer");
+                let remove = active_stage
+                    .get_svc_processor_mut::<Rdpdr>()
+                    .and_then(|rdpdr| rdpdr.remove_device(DRIVE_DEVICE_ID));
+                if let Some(remove) = remove {
+                    send_rdpdr(
+                        framed,
+                        active_stage,
+                        vec![SvcMessage::from(RdpdrPdu::ClientDeviceListRemove(remove))],
+                    )
+                    .await?;
+                }
+            }
+            drive_state(event_tx, None, None).await;
+        }
+        DesktopInput::DriveReply { call, reply } => devices.fs.reply(call, reply).await,
+        _ => {}
+    }
+    Ok(())
+}
+
+/// What the RDPDR channel queued: logon, announce answers, drive and printer IRPs.
+async fn handle_rdpdr_out(
+    out: RdpdrOut,
+    framed: &mut Framed,
+    active_stage: &mut ActiveStage,
+    devices: &mut Devices,
+    event_tx: &Sender<DesktopEvent>,
+) -> Result<()> {
+    match out {
+        RdpdrOut::Done(messages) => send_rdpdr(framed, active_stage, messages).await?,
+        RdpdrOut::LoggedOn => {
+            devices.logged_on = true;
+            if let Some(name) = devices.pending_share.take() {
+                announce_drive(framed, active_stage, devices, name).await?;
+            }
+        }
+        RdpdrOut::Announced { device_id, ok } => {
+            if device_id == DRIVE_DEVICE_ID {
+                if !ok {
+                    warn!("Drive: the target refused the shared drive (drive redirection off there?)");
+                    devices.shared = None;
+                }
+                let shared = if ok { devices.shared.clone() } else { None };
+                drive_state(event_tx, shared, (!ok).then_some("refused")).await;
+            } else if device_id == PRINTER_DEVICE_ID && !ok {
+                warn!("Printer: the target refused the virtual printer (printer redirection off there?)");
+            }
+        }
+        RdpdrOut::Drive(req) => {
+            let fs = Arc::clone(&devices.fs);
+            let done = devices.done_tx.clone();
+            tokio::spawn(async move {
+                let messages = fs.handle(req).await;
+                let _ = done.send(RdpdrOut::Done(messages));
+            });
+        }
+        RdpdrOut::Printer(req) => {
+            let (messages, finished) = devices.printer.handle(req);
+            send_rdpdr(framed, active_stage, messages).await?;
+            if let Some(job) = finished {
+                info!(name = %job.name, bytes = job.postscript.len(), "Printer: job printed");
+                let events = event_tx.clone();
+                tokio::spawn(async move {
+                    match crate::printer::to_pdf(job.postscript).await {
+                        Ok(pdf) => {
+                            events
+                                .send(DesktopEvent::PrintJob {
+                                    name: job.name,
+                                    data: pdf,
+                                })
+                                .await
+                                .ok();
+                        }
+                        Err(error) => {
+                            warn!(%error, "Printer: PDF conversion failed");
+                            events
+                                .send(DesktopEvent::Error(
+                                    "print job could not be converted".to_owned(),
+                                ))
+                                .await
+                                .ok();
+                        }
+                    }
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 #[expect(clippy::too_many_arguments)]
@@ -238,6 +473,7 @@ async fn active_loop(
     mut clipboard_rx: UnboundedReceiver<ClipboardOut>,
     logon: &LogonWatcher,
     clipboard_mode: WebClipboardMode,
+    mut devices: Option<Devices>,
 ) -> Result<()> {
     let activation_factory = connection_result.activation_factory;
     let mut active_stage = ActiveStageBuilder {
@@ -279,11 +515,15 @@ async fn active_loop(
                 // wasted work.
                 let mut ops = Vec::new();
                 let mut resize = None;
+                let mut drive_inputs = Vec::new();
                 for input in std::iter::once(first)
                     .chain(std::iter::from_fn(|| input_rx.try_recv().ok()))
                 {
                     match input {
                         DesktopInput::Resize { width, height } => resize = Some((width, height)),
+                        input @ (DesktopInput::DriveShare { .. }
+                        | DesktopInput::DriveUnshare
+                        | DesktopInput::DriveReply { .. }) => drive_inputs.push(input),
                         DesktopInput::Clipboard(text) => {
                             // MOAVI: the target's clipboard policy, logged for audit
                             if clipboard_mode.allows_in() {
@@ -307,6 +547,10 @@ async fn active_loop(
                         return Ok(());
                     }
                 }
+                for input in drive_inputs {
+                    handle_drive_input(input, &mut framed, &mut active_stage, devices.as_mut(), event_tx)
+                        .await?;
+                }
                 if resize.is_some() {
                     pending_resize = resize;
                 }
@@ -329,6 +573,13 @@ async fn active_loop(
                 {
                     return Ok(());
                 }
+                continue;
+            }
+            out = recv_devices(devices.as_mut().map(|d| &mut d.rdpdr_rx)) => {
+                let (Some(out), Some(devices)) = (out, devices.as_mut()) else {
+                    continue;
+                };
+                handle_rdpdr_out(out, &mut framed, &mut active_stage, devices, event_tx).await?;
                 continue;
             }
             pdu = framed.read_pdu() => {
@@ -780,6 +1031,7 @@ async fn connect(
     tls_security: warpgate_common::RdpTlsSecurity,
     clipboard: TextClipboard<ClientClipboardSink>,
     kerberos_config: Option<KerberosConfig>,
+    rdpdr: Option<Rdpdr>,
 ) -> Result<(ConnectionResult, Framed)> {
     let tcp_stream = tokio::time::timeout(
         CONNECT_TIMEOUT,
@@ -801,6 +1053,13 @@ async fn connect(
                 .with_dynamic_channel(DisplayControlClient::new(|_caps| Ok(Vec::new()))),
         )
         .with_static_channel(CliprdrClient::new(Box::new(clipboard)));
+    // MOAVI: RDPDR (shared folder, printer). The target opens RDPDR only alongside an
+    // audio-output channel, so a silent one (no formats offered) goes with it.
+    if let Some(rdpdr) = rdpdr {
+        connector = connector
+            .with_static_channel(Rdpsnd::new(Box::new(NoopRdpsndBackend)))
+            .with_static_channel(rdpdr);
+    }
 
     let should_upgrade = ironrdp_tokio::connect_begin(&mut framed, &mut connector)
         .await

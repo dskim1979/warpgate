@@ -113,6 +113,87 @@ pub enum DesktopEvent {
     Bell,
     /// A non-fatal error message.
     Error(String),
+    /// MOAVI: the target's drive redirection asks the viewer's shared folder for a file
+    /// operation; the viewer answers with [`DesktopInput::DriveReply`] for the same `call`.
+    DriveRequest { call: u32, op: DriveOp },
+    /// MOAVI: the shared drive's state changed: `shared` names the drive the target now
+    /// sees (None = none), `error` says why a share was refused or ended.
+    DriveState {
+        shared: Option<String>,
+        error: Option<String>,
+    },
+    /// MOAVI: the target printed to the web viewer's virtual printer (a PDF).
+    PrintJob { name: String, data: Bytes },
+}
+
+/// MOAVI: one file operation on the viewer's shared folder. Paths are relative to the shared
+/// folder, `/`-separated, without a leading `/`; the empty path is the folder itself.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum DriveOp {
+    /// What `path` is (a [`DriveReply::stat`]).
+    Stat { path: String },
+    /// The entries of the folder `path` ([`DriveReply::entries`]).
+    List { path: String },
+    /// Up to `length` bytes of `path` from `offset` ([`DriveReply::data`]).
+    Read { path: String, offset: u64, length: u32 },
+    /// Write `data` into `path` at `offset` ([`DriveReply::written`]).
+    Write {
+        path: String,
+        offset: u64,
+        #[serde(with = "warpgate_common::helpers::serde_base64")]
+        data: Bytes,
+    },
+    /// Create an empty file, or a folder, at `path` (fails if it exists).
+    Create { path: String, directory: bool },
+    /// Delete the file or empty folder `path`.
+    Delete { path: String },
+    /// Move `from` to `to` (fails if `to` exists).
+    Rename { from: String, to: String },
+    /// Cut or extend the file `path` to `size` bytes.
+    Truncate { path: String, size: u64 },
+}
+
+/// MOAVI: why a [`DriveOp`] failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DriveError {
+    NotFound,
+    Exists,
+    NotEmpty,
+    NotDirectory,
+    IsDirectory,
+    Denied,
+    Io,
+}
+
+/// MOAVI: a file or folder in the viewer's shared folder.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct DriveEntry {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub directory: bool,
+    #[serde(default)]
+    pub size: u64,
+    /// Last change, milliseconds since the Unix epoch.
+    #[serde(default)]
+    pub modified_ms: i64,
+}
+
+/// MOAVI: the viewer's answer to a [`DriveOp`]: `error`, or the field that operation fills.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct DriveReply {
+    #[serde(default)]
+    pub error: Option<DriveError>,
+    #[serde(default)]
+    pub stat: Option<DriveEntry>,
+    #[serde(default)]
+    pub entries: Option<Vec<DriveEntry>>,
+    #[serde(default, with = "warpgate_common::helpers::serde_base64_option")]
+    pub data: Option<Bytes>,
+    #[serde(default)]
+    pub written: Option<u32>,
 }
 
 /// A physical key position: a PC/AT set-1 "make" code, with `extended` marking the
@@ -154,6 +235,13 @@ pub enum DesktopInput {
     /// The viewer's available display area changed; request the target resize its
     /// desktop to `width`×`height`. Backends without dynamic-resize support ignore it.
     Resize { width: u16, height: u16 },
+    /// MOAVI: the viewer shares a folder of its own PC; the target sees it as drive `name`.
+    /// Backends without drive redirection ignore it.
+    DriveShare { name: String },
+    /// MOAVI: the viewer stops sharing its folder.
+    DriveUnshare,
+    /// MOAVI: the viewer's answer to [`DesktopEvent::DriveRequest`] `call`.
+    DriveReply { call: u32, reply: DriveReply },
 }
 
 #[cfg(test)]

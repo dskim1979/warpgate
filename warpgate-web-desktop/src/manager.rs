@@ -67,6 +67,11 @@ impl WebDesktopClientManager {
             TargetOptions::Vnc(options) => options.web_clipboard,
             _ => warpgate_common::WebClipboardMode::Both,
         };
+        // MOAVI: the target's web drive sharing and virtual printer (RDP only)
+        let devices = match &authorization.target().options {
+            TargetOptions::Rdp(options) => (options.web_drive, options.web_printer),
+            _ => (warpgate_common::WebClipboardMode::Off, false),
+        };
         let protocol_name = match &authorization.target().options {
             TargetOptions::Vnc(_) => warpgate_protocol_vnc::PROTOCOL_NAME,
             TargetOptions::Rdp(_) => warpgate_protocol_rdp::PROTOCOL_NAME,
@@ -155,6 +160,7 @@ impl WebDesktopClientManager {
             abort_tx,
             recorder.clone(),
             clipboard_mode,
+            devices,
         ));
 
         // Admin-initiated close: stop the backend and mark the session dead. Holds a

@@ -1,8 +1,8 @@
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use warpgate_core::{
-    DesktopEvent, DesktopInput, DesktopRect, DesktopState, MAX_CLIPBOARD_BYTES, Scancode,
-    truncate_clipboard_contents_in_place,
+    DesktopEvent, DesktopInput, DesktopRect, DesktopState, DriveOp, DriveReply,
+    MAX_CLIPBOARD_BYTES, Scancode, truncate_clipboard_contents_in_place,
 };
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -58,6 +58,18 @@ pub enum ClientMessage {
         width: u16,
         height: u16,
     },
+    /// MOAVI: share a folder of this PC as drive `name`.
+    DriveShare {
+        name: String,
+    },
+    /// MOAVI: stop sharing it.
+    DriveUnshare,
+    /// MOAVI: the answer to a `drive_request`.
+    DriveReply {
+        call: u32,
+        #[serde(flatten)]
+        reply: DriveReply,
+    },
 }
 
 impl From<ClientMessage> for Option<DesktopInput> {
@@ -93,6 +105,9 @@ impl From<ClientMessage> for Option<DesktopInput> {
             }
             ClientMessage::Refresh => DesktopInput::Refresh,
             ClientMessage::Resize { width, height } => DesktopInput::Resize { width, height },
+            ClientMessage::DriveShare { name } => DesktopInput::DriveShare { name },
+            ClientMessage::DriveUnshare => DesktopInput::DriveUnshare,
+            ClientMessage::DriveReply { call, reply } => DesktopInput::DriveReply { call, reply },
         })
     }
 }
@@ -146,6 +161,23 @@ pub enum ServerMessage {
     Bell,
     Error {
         message: String,
+    },
+    /// MOAVI: a file operation on the shared folder; answer with `drive_reply` and `call`.
+    DriveRequest {
+        call: u32,
+        #[serde(flatten)]
+        op: DriveOp,
+    },
+    /// MOAVI: the shared drive's state (`shared` = the drive the desktop sees).
+    DriveState {
+        shared: Option<String>,
+        error: Option<String>,
+    },
+    /// MOAVI: a print job, as a PDF to save.
+    PrintJob {
+        name: String,
+        #[serde(with = "warpgate_common::helpers::serde_base64")]
+        data: Bytes,
     },
 }
 
@@ -237,6 +269,9 @@ impl From<DesktopEvent> for ServerMessage {
             DesktopEvent::Clipboard(text) => Self::Clipboard { text },
             DesktopEvent::Bell => Self::Bell,
             DesktopEvent::Error(message) => Self::Error { message },
+            DesktopEvent::DriveRequest { call, op } => Self::DriveRequest { call, op },
+            DesktopEvent::DriveState { shared, error } => Self::DriveState { shared, error },
+            DesktopEvent::PrintJob { name, data } => Self::PrintJob { name, data },
         }
     }
 }

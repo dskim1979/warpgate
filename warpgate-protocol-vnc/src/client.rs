@@ -58,6 +58,8 @@ fn map_input(input: DesktopInput) -> Vec<X11Event> {
         DesktopInput::Refresh => vec![X11Event::FullRefresh],
         // Dynamic resize toward a VNC target is not supported.
         DesktopInput::Resize { .. } => vec![],
+        // MOAVI: drive redirection is RDP-only.
+        DesktopInput::DriveShare { .. } | DesktopInput::DriveUnshare | DesktopInput::DriveReply { .. } => vec![],
     }
 }
 

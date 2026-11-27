@@ -20,6 +20,7 @@
         faCompress,
         faDesktop,
         faExpand,
+        faHardDrive,
         faKeyboard,
         faPowerOff,
         faRotateRight,
@@ -37,6 +38,15 @@
         clipboardOut: boolean
         remoteCopied: string | null
         notice: string | null
+        // MOAVI: devices - the shared folder of this PC and the PDF printer
+        driveMode: string
+        canShareDrive: boolean
+        driveShared: string | null
+        driveNotice: string | null
+        printerOn: boolean
+        prints: { name: string; url: string }[]
+        onShareDrive: () => void
+        onUnshareDrive: () => void
         fullscreen: boolean
         scale: ScaleMode
         canReconnect: boolean
@@ -62,6 +72,14 @@
         clipboardOut,
         remoteCopied,
         notice,
+        driveMode,
+        canShareDrive,
+        driveShared,
+        driveNotice,
+        printerOn,
+        prints,
+        onShareDrive,
+        onUnshareDrive,
         fullscreen,
         scale,
         canReconnect,
@@ -77,7 +95,7 @@
         menuOpen = $bindable(false),
     }: Props = $props()
 
-    type Menu = 'keys' | 'clipboard' | 'view'
+    type Menu = 'keys' | 'clipboard' | 'devices' | 'view'
     let open: Menu | null = $state(null)
     let pasteText = $state('')
     let bar: HTMLDivElement | undefined = $state()
@@ -110,6 +128,7 @@
               : t('Disconnected'),
     )
     const clipboardAny = $derived(clipboardIn || clipboardOut)
+    const devicesAny = $derived(driveMode !== 'off' || printerOn)
 
     const combos: { id: KeyCombo; label: string }[] = [
         { id: 'ctrl-alt-del', label: 'Ctrl+Alt+Del' },
@@ -273,6 +292,65 @@
                     {/if}
                     {#if notice}
                         <div class="notice">{notice}</div>
+                    {/if}
+                </div>
+            {/if}
+        </div>
+
+        <div class="menu">
+            <button
+                type="button"
+                class="m-btn"
+                class:active={open === 'devices'}
+                disabled={!devicesAny}
+                title={devicesAny ? '' : t('Devices are turned off for this desktop.')}
+                aria-haspopup="dialog"
+                aria-expanded={open === 'devices'}
+                onclick={() => toggle('devices')}
+            >
+                <Fa icon={faHardDrive} fw />
+                <span class="lbl">{t('Devices')}</span>
+                {#if driveShared}<span class="on-dot"></span>{/if}
+                <Fa icon={faChevronDown} size="xs" />
+            </button>
+            {#if open === 'devices' && devicesAny}
+                <div class="pop clip" role="dialog" aria-label={t('Devices')}>
+                    <div class="sec">{t('Drive (a folder of this PC)')}</div>
+                    {#if driveMode === 'off'}
+                        <div class="muted">{t('Sharing a folder is turned off for this desktop.')}</div>
+                    {:else if !canShareDrive}
+                        <div class="muted">{t('This browser cannot share a folder. Use Chrome or Edge.')}</div>
+                    {:else if driveShared}
+                        <div>{t('Shared as drive {name}', { name: driveShared })}</div>
+                        <div class="muted">
+                            {driveMode === 'in'
+                                ? t('The desktop can read it, not change it.')
+                                : driveMode === 'out'
+                                  ? t('The desktop can save into it, not read it.')
+                                  : t('The desktop can read and save files in it.')}
+                        </div>
+                        <div class="acts">
+                            <button type="button" class="ghost" onclick={() => { onUnshareDrive(); close() }}>{t('Stop sharing')}</button>
+                        </div>
+                    {:else}
+                        <div class="muted">{t('Pick a folder or a drive (a USB stick too); the desktop sees it in File Explorer.')}</div>
+                        <div class="acts">
+                            <button type="button" class="primary" disabled={!connected}
+                                onclick={() => { onShareDrive(); close(false) }}>{t('Share a folder…')}</button>
+                        </div>
+                    {/if}
+                    {#if driveNotice}
+                        <div class="notice">{driveNotice}</div>
+                    {/if}
+
+                    <div class="sec">{t('Printer')}</div>
+                    {#if printerOn}
+                        <div class="muted">{t('Print to "MOAVI PDF" in the desktop and the PDF downloads here.')}</div>
+                        {#each prints as p (p.url)}
+                            <div><a href={p.url} download={p.name}>{p.name}</a></div>
+                        {/each}
+                    {:else}
+                        <div class="muted">{t('Printing is turned off for this desktop.')}</div>
                     {/if}
                 </div>
             {/if}
@@ -594,6 +672,15 @@
             color: #5fc9c3;
             line-height: 1.4;
         }
+    }
+
+    // MOAVI: a folder is shared
+    .on-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: #5fc9c3;
+        display: inline-block;
     }
 
     @media (max-width: 720px) {

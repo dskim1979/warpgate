@@ -43,6 +43,9 @@ pub struct WebDesktopSession {
     clipboard_mode: WebClipboardMode,
     is_vnc: bool,
     typed_chars: AtomicU64,
+    // MOAVI: the target's web drive sharing direction and virtual printer
+    drive_mode: WebClipboardMode,
+    printer: bool,
 }
 
 /// X11 Unicode keysyms (`0x0100_0000 + code point`) only come from the viewer's
@@ -69,6 +72,7 @@ impl WebDesktopSession {
         abort_tx: tokio::sync::mpsc::UnboundedSender<()>,
         recorder: Option<Arc<DesktopRecorder>>,
         clipboard_mode: WebClipboardMode,
+        (drive_mode, printer): (WebClipboardMode, bool),
     ) -> Self {
         let is_vnc = target_kind == warpgate_db_entities::Target::TargetKind::Vnc;
         Self {
@@ -88,7 +92,19 @@ impl WebDesktopSession {
             clipboard_mode,
             is_vnc,
             typed_chars: AtomicU64::new(0),
+            drive_mode,
+            printer,
         }
+    }
+
+    /// MOAVI: may the viewer share a folder of its PC (and which way may files go).
+    pub const fn drive_mode(&self) -> WebClipboardMode {
+        self.drive_mode
+    }
+
+    /// MOAVI: does the target print to the viewer (PDF).
+    pub const fn printer(&self) -> bool {
+        self.printer
     }
 
     pub const fn clipboard_mode(&self) -> WebClipboardMode {

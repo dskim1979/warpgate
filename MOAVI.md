@@ -96,6 +96,20 @@ Warpgate 0.29.2(Apache-2.0)를 MOAVI Desk의 "보안 게이트웨이"로 쓰기 
     팝오버(PC→데스크톱 보내기·직접 입력, 데스크톱→PC 복사; 풀 클립보드 정책으로 막힌 방향은 꺼진 채 안내), 화면(창에 맞춤 /
     원래 크기 1:1 / 전체 화면), 다시 연결·전체 화면·연결 끊기. 전체 화면에서는 바가 숨고 위쪽 가장자리에 마우스를 대면 나옴.
     프로토콜·티켓·클립보드 정책 집행·녹화·CSP는 그대로.
+14. **웹 RDP 장치**(moavi13): 브라우저 RDP에서 내 PC 폴더(드라이브)와 PDF 프린터. RDP 대상 옵션
+    `web_drive`(off | in | out | both, 기본 off: in = 데스크톱이 읽기, out = 저장)와 `web_printer`(bool, 기본 false).
+    - 대상 쪽: IronRDP `ironrdp-rdpdr` 0.7(RDPDR) + 소리 없는 rdpsnd 채널. `warpgate-protocol-rdp/src/drive.rs`가 드라이브
+      IRP(MS-RDPEFS: create/read/write/query/set/directory/volume)를 단순 파일 작업(`DriveOp`: stat, list, read, write,
+      create, delete, rename, truncate)으로 바꿔 브라우저에 묻고(`drive_request`) 답(`drive_reply`)을 IRP 완료로 돌려줌.
+      경로는 공유 폴더 기준 상대 경로, `..`·`.` 거부. 정책 방향은 게이트웨이에서 집행(읽기/쓰기 거부 = ACCESS_DENIED).
+      파일별 읽은·쓴 바이트, 만들기·지우기·이름 바꾸기는 로그(`Drive: ...`).
+    - 브라우저: 상단 바 "장치" 메뉴 → "폴더 연결…"(File System Access API `showDirectoryPicker`, Chrome·Edge만,
+      `warpgate-web/src/gateway/lib/webDrive.ts`). 데스크톱 탐색기에 "<폴더> on MOAVI" 드라이브로 보임.
+      쓰기는 파일마다 writable을 잠깐 열어 두었다가(0.7초) 닫음(브라우저가 열 때마다 파일을 복사하므로).
+    - 프린터: "MOAVI PDF"(MS Publisher Imagesetter, PostScript) → `gs -sDEVICE=pdfwrite`(이미지에 ghostscript 추가) →
+      `print_job`(PDF)로 브라우저가 내려받음. 128 MiB 넘는 작업은 버림.
+    - 세션 정보 `GET /api/web-desktop/sessions/{id}`에 `drive`, `printer`.
+    - 데스크톱 쪽 정책(fDisableCdm / fDisableCpm)이 막으면 장치 알림이 거절되고 화면에 안내.
 
 ## 새 Warpgate 버전으로 다시 빌드하기
 

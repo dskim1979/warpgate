@@ -43,6 +43,10 @@ struct WebDesktopSessionInfo {
     target_kind: TargetKind,
     // MOAVI: clipboard direction policy, so the viewer can hide blocked paths
     clipboard: warpgate_common::WebClipboardMode,
+    // MOAVI: web drive sharing direction (off = no drive button)
+    drive: warpgate_common::WebClipboardMode,
+    /// MOAVI: the target prints to the viewer as PDF
+    printer: bool,
 }
 
 #[derive(ApiResponse)]
@@ -156,6 +160,8 @@ impl Api {
                         target_name: session.target_name().into(),
                         target_kind: *session.target_kind(),
                         clipboard: session.clipboard_mode(),
+                        drive: session.drive_mode(),
+                        printer: session.printer(),
                     },
                 ))),
                 SessionAccess::NotFound | SessionAccess::Forbidden => {

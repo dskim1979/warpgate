@@ -8,6 +8,8 @@
 
 mod client;
 mod clipboard;
+mod drive;
+mod printer;
 #[cfg(test)]
 mod keyboard_type_tests;
 mod server;

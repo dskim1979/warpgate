@@ -7566,6 +7566,13 @@
           "web_clipboard": {
             "$ref": "#/components/schemas/WebClipboardMode"
           },
+          "web_drive": {
+            "$ref": "#/components/schemas/WebClipboardMode"
+          },
+          "web_printer": {
+            "type": "boolean",
+            "description": "MOAVI: a virtual printer in web viewer sessions; what the target prints reaches the viewer as a PDF. Off unless set."
+          },
           "record": {
             "type": "boolean",
             "description": "MOAVI: record this target's sessions. Absent = follow the global recordings switch;\nfalse = never record this target; true = record while the global switch is on."

@@ -426,7 +426,11 @@ impl DesktopRecorder {
             | DesktopEvent::State(_)
             | DesktopEvent::Clipboard(_)
             | DesktopEvent::Bell
-            | DesktopEvent::Error(_) => return Ok(()),
+            | DesktopEvent::Error(_)
+            // MOAVI: drive and print traffic is logged by the RDP client, not replayed
+            | DesktopEvent::DriveRequest { .. }
+            | DesktopEvent::DriveState { .. }
+            | DesktopEvent::PrintJob { .. } => return Ok(()),
         }
 
         self.maybe_keyframe(&mut st, time).await?;
@@ -561,6 +565,7 @@ impl DesktopRecorder {
             // The target's response to a resize arrives as a recorded DesktopEvent::Resize,
             // so the request itself carries no playback value.
             DesktopInput::Refresh | DesktopInput::Resize { .. } |
+            DesktopInput::DriveShare { .. } | DesktopInput::DriveUnshare | DesktopInput::DriveReply { .. } |
             // A key with neither representation carries nothing to replay.
             DesktopInput::Key { .. } => return Ok(()),
         };

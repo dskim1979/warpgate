@@ -346,6 +346,18 @@ pub struct TargetRdpOptions {
     #[oai(default)]
     pub web_clipboard: WebClipboardMode,
 
+    // MOAVI: web viewer drive sharing (off | in | out | both). The viewer shares a folder of
+    // its own PC and the target sees it as a drive: "in" = the target may read it, "out" =
+    // the target may write to it. Off unless set.
+    #[serde(default = "_default_web_drive")]
+    #[oai(default = "_default_web_drive")]
+    pub web_drive: WebClipboardMode,
+
+    /// MOAVI: a virtual printer in web viewer sessions; what the target prints reaches the
+    /// viewer as a PDF. Off unless set.
+    #[serde(default)]
+    pub web_printer: bool,
+
     /// MOAVI: record this target's sessions. Absent = follow the global recordings switch;
     /// false = never record this target; true = record while the global switch is on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -355,6 +367,10 @@ pub struct TargetRdpOptions {
     /// global record_desktop_keyboard_input parameter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub record_keyboard: Option<bool>,
+}
+
+const fn _default_web_drive() -> WebClipboardMode {
+    WebClipboardMode::Off
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq, Default, Enum)]
@@ -592,6 +608,8 @@ mod moavi_tests {
     fn web_clipboard_defaults_to_both_and_parses_directions() -> serde_json::Result<()> {
         let rdp: TargetRdpOptions = serde_json::from_str(r#"{"host":"h"}"#)?;
         assert_eq!(rdp.web_clipboard, WebClipboardMode::Both);
+        assert_eq!(rdp.web_drive, WebClipboardMode::Off);
+        assert!(!rdp.web_printer);
         let vnc: TargetVncOptions = serde_json::from_str(r#"{"host":"h","web_clipboard":"in"}"#)?;
         assert_eq!(vnc.web_clipboard, WebClipboardMode::In);
         for (mode, inbound, outbound) in [

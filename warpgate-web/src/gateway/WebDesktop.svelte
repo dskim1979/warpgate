@@ -25,6 +25,7 @@
     import { loadTheme } from 'theme'
     import { api, ResponseError, type WebDesktopSessionInfo } from './lib/api'
     import { sessionTabTitle } from './lib/targetTitle'
+    import { type DriveOp, driveSupported, WebDrive } from './lib/webDrive'
     import {
         type AccountSwitch,
         accountSwitchFor,
@@ -52,6 +53,9 @@
         | { type: 'clipboard'; text: string }
         | { type: 'bell' }
         | { type: 'error'; message: string }
+        | ({ type: 'drive_request'; call: number } & DriveOp)
+        | { type: 'drive_state'; shared: string | null; error: string | null }
+        | { type: 'print_job'; name: string; data: string }
 
     // svelte-ignore state_referenced_locally
     let sessionId = $state(params.sessionId)
@@ -122,6 +126,64 @@
     const clipboardMode = $derived(sessionInfo?.clipboard ?? 'both')
     const clipboardIn = $derived(clipboardMode === 'in' || clipboardMode === 'both')
     const clipboardOut = $derived(clipboardMode === 'out' || clipboardMode === 'both')
+    // MOAVI: the pool's device policy for this target: sharing a folder of this PC (in = the
+    // desktop reads it, out = it writes there) and the PDF printer (also enforced server-side)
+    const driveMode = $derived(sessionInfo?.drive ?? 'off')
+    const canShareDrive = $derived(driveMode !== 'off' && driveSupported())
+    const printerOn = $derived(sessionInfo?.printer ?? false)
+    let drive: WebDrive | null = null
+    let driveShared: string | null = $state(null)
+    let driveNotice: string | null = $state(null)
+    let prints: { name: string; url: string }[] = $state([])
+
+    async function shareDrive() {
+        driveNotice = null
+        try {
+            const picked = await WebDrive.pick(driveMode === 'out' || driveMode === 'both')
+            if (!picked) {
+                return
+            }
+            if (drive) {
+                await drive.close()
+            }
+            drive = picked
+            send({ type: 'drive_share', name: picked.name })
+        } catch (e) {
+            driveNotice = t('The folder could not be shared: {error}', { error: await stringifyError(e) })
+        }
+    }
+
+    async function unshareDrive() {
+        send({ type: 'drive_unshare' })
+        await drive?.close()
+        drive = null
+        driveShared = null
+    }
+
+    function onDriveRequest(msg: { call: number } & DriveOp) {
+        // another viewer of this session shares the folder
+        if (!drive) {
+            return
+        }
+        const { call, ...rest } = msg as { call: number; type?: string } & DriveOp
+        delete (rest as { type?: string }).type
+        void drive.handle(rest as DriveOp).then(reply => send({ type: 'drive_reply', call, ...reply }))
+    }
+
+    function onPrintJob(name: string, data: string) {
+        const bin = atob(data)
+        const bytes = new Uint8Array(bin.length)
+        for (let i = 0; i < bin.length; i++) {
+            bytes[i] = bin.charCodeAt(i)
+        }
+        const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }))
+        const a = document.createElement('a')
+        a.href = url
+        a.download = name
+        a.click()
+        prints = [{ name, url }, ...prints].slice(0, 5)
+    }
+
     $effect(() => {
         clipboard.setPolicy(clipboardIn, clipboardOut)
         if (!clipboardOut) {
@@ -252,6 +314,10 @@
                     if (size) {
                         sendResize(size)
                     }
+                    // a new connection to the desktop: tell it about the shared folder again
+                    if (drive) {
+                        send({ type: 'drive_share', name: drive.name })
+                    }
                 } else if (msg.state === 'disconnected') {
                     ws.state = ConnectionState.Disconnected
                 }
@@ -263,6 +329,23 @@
                 }
                 break
             case 'bell':
+                break
+            case 'drive_request':
+                onDriveRequest(msg)
+                break
+            case 'drive_state':
+                driveShared = msg.shared
+                if (msg.error) {
+                    driveNotice =
+                        msg.error === 'refused'
+                            ? t('The desktop does not allow shared drives.')
+                            : t('Sharing a folder is turned off for this desktop.')
+                    void drive?.close()
+                    drive = null
+                }
+                break
+            case 'print_job':
+                onPrintJob(msg.name, msg.data)
                 break
             case 'error':
                 ws.state = ConnectionState.Error
@@ -788,6 +871,14 @@
             {clipboardOut}
             {remoteCopied}
             notice={pasteNotice}
+            {driveMode}
+            {canShareDrive}
+            {driveShared}
+            {driveNotice}
+            {printerOn}
+            {prints}
+            onShareDrive={shareDrive}
+            onUnshareDrive={unshareDrive}
             fullscreen={isFullscreen}
             {scale}
             canReconnect={!reconnecting && !opening && !!(sessionId || startTargetId)}
